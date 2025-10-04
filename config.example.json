@@ -1,0 +1,19 @@
+{
+  "providers": [
+    {
+      "name": "OpenAI",
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "sk-your-api-key-here"
+    },
+    {
+      "name": "Anthropic",
+      "base_url": "https://api.anthropic.com/v1",
+      "api_key": "sk-ant-your-api-key-here"
+    },
+    {
+      "name": "自定义提供商",
+      "base_url": "https://your-provider.com/v1",
+      "api_key": "your-api-key-here"
+    }
+  ]
+}
