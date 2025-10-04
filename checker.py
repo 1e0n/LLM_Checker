@@ -13,15 +13,60 @@ from rich.panel import Panel
 from rich.text import Text
 
 
+def create_sample_config(config_path: str = "config.json") -> None:
+    sample_config = {
+        "providers": [
+            {
+                "name": "Provider1",
+                "base_url": "https://api.example.com/v1",
+                "api_key": "请在此处填入您的API密钥"
+            },
+            {
+                "name": "Provider2",
+                "base_url": "https://api.another-example.com/v1",
+                "api_key": "请在此处填入您的API密钥"
+            }
+        ]
+    }
+    
+    with open(config_path, 'w', encoding='utf-8') as f:
+        json.dump(sample_config, f, ensure_ascii=False, indent=2)
+
+
 def load_config(config_path: str = "config.json") -> Dict[str, Any]:
+    if not os.path.exists(config_path):
+        console = Console()
+        console.print(f"\n[yellow]⚠️  未找到配置文件 '{config_path}'[/yellow]")
+        console.print(f"[green]✓ 已自动创建样例配置文件: {config_path}[/green]\n")
+        
+        create_sample_config(config_path)
+        
+        console.print("[bold cyan]请按以下步骤操作：[/bold cyan]")
+        console.print("1. 打开 config.json 文件")
+        console.print("2. 修改 'name' 为提供商名称（可自定义）")
+        console.print("3. 修改 'base_url' 为实际的API端点URL")
+        console.print("4. 修改 'api_key' 为您的真实API密钥")
+        console.print("5. 可以添加更多提供商配置")
+        console.print("\n[dim]配置完成后，请重新运行程序[/dim]\n")
+        sys.exit(0)
+    
     try:
         with open(config_path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except FileNotFoundError:
-        print(f"Error: Config file '{config_path}' not found.")
-        sys.exit(1)
+            config = json.load(f)
+        
+        for provider in config.get("providers", []):
+            api_key = provider.get("api_key", "")
+            if "请在此处填入" in api_key or "example" in api_key.lower():
+                console = Console()
+                console.print(f"\n[red]❌ 错误: 检测到未配置的API密钥[/red]")
+                console.print(f"[yellow]提供商 '{provider.get('name', 'Unknown')}' 的API密钥未正确配置[/yellow]")
+                console.print("\n[cyan]请打开 config.json 文件并填入真实的API密钥[/cyan]\n")
+                sys.exit(1)
+        
+        return config
     except json.JSONDecodeError as e:
-        print(f"Error: Invalid JSON in config file: {e}")
+        console = Console()
+        console.print(f"\n[red]错误: 配置文件JSON格式错误: {e}[/red]\n")
         sys.exit(1)
 
 

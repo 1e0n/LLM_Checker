@@ -22,12 +22,29 @@ pip install -r requirements.txt
 
 ## 配置
 
-1. 复制示例配置文件：
+### 首次使用（自动创建配置）
+
+首次运行程序时，如果没有 `config.json` 文件，程序会自动创建一个样例配置文件：
+
+```bash
+python checker.py
+```
+
+程序会：
+1. ✅ 自动创建 `config.json` 样例文件
+2. 📝 显示配置步骤指引
+3. 🚫 等待你修改配置后再运行
+
+### 手动创建配置
+
+也可以手动复制示例配置文件：
 ```bash
 cp config.example.json config.json
 ```
 
-2. 编辑 `config.json` 文件，添加你要测试的提供商信息：
+### 编辑配置文件
+
+编辑 `config.json` 文件，添加你要测试的提供商信息：
 
 ```json
 {
