@@ -1,19 +1,23 @@
 {
+  "test_prompt": "你是谁？用中文回答",
   "providers": [
     {
       "name": "OpenAI",
       "base_url": "https://api.openai.com/v1",
-      "api_key": "sk-your-api-key-here"
+      "api_key": "sk-your-api-key-here",
+      "active": true
     },
     {
       "name": "Anthropic",
       "base_url": "https://api.anthropic.com/v1",
-      "api_key": "sk-ant-your-api-key-here"
+      "api_key": "sk-ant-your-api-key-here",
+      "active": true
     },
     {
       "name": "自定义提供商",
       "base_url": "https://your-provider.com/v1",
-      "api_key": "your-api-key-here"
+      "api_key": "your-api-key-here",
+      "active": false
     }
   ]
 }

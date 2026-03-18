@@ -5,16 +5,26 @@ import sys
 import os
 from datetime import datetime
 from typing import List, Dict, Any
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from rich.console import Console
 from rich.table import Table
+from rich import box
 from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 
+# 并行检查开关与并行度
+PARALLEL_ENABLED = True
+MAX_PARALLEL = 5
+
+# 保底测试提示词（配置文件中可覆盖）
+DEFAULT_TEST_PROMPT = "你是谁？用中文回答"
+
 
 def create_sample_config(config_path: str = "config.json") -> None:
     sample_config = {
+        "test_prompt": "你是谁？用中文回答",
         "providers": [
             {
                 "name": "Provider1",
@@ -54,7 +64,11 @@ def load_config(config_path: str = "config.json") -> Dict[str, Any]:
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
         
+        active_providers = []
         for provider in config.get("providers", []):
+            if provider.get("active", True) is False:
+                continue
+            
             api_key = provider.get("api_key", "")
             if "请在此处填入" in api_key or "example" in api_key.lower():
                 console = Console()
@@ -62,7 +76,10 @@ def load_config(config_path: str = "config.json") -> Dict[str, Any]:
                 console.print(f"[yellow]提供商 '{provider.get('name', 'Unknown')}' 的API密钥未正确配置[/yellow]")
                 console.print("\n[cyan]请打开 config.json 文件并填入真实的API密钥[/cyan]\n")
                 sys.exit(1)
+            
+            active_providers.append(provider)
         
+        config["providers"] = active_providers
         return config
     except json.JSONDecodeError as e:
         console = Console()
@@ -93,7 +110,7 @@ def get_models(base_url: str, api_key: str) -> tuple[List[str], str]:
         return [], f"Unexpected error: {str(e)}"
 
 
-def test_model(base_url: str, api_key: str, model_id: str) -> Dict[str, Any]:
+def test_model(base_url: str, api_key: str, model_id: str, test_prompt: str = "") -> Dict[str, Any]:
     url = f"{base_url.rstrip('/')}/chat/completions"
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -102,13 +119,14 @@ def test_model(base_url: str, api_key: str, model_id: str) -> Dict[str, Any]:
     payload = {
         "model": model_id,
         "messages": [
-            {"role": "user", "content": "hi"}
-        ]
+            {"role": "user", "content": test_prompt or DEFAULT_TEST_PROMPT}
+        ],
+        "stream": False
     }
-    
+
     if "claude" in model_id.lower():
         payload["max_tokens"] = 1000
-    
+
     result = {
         "model_id": model_id,
         "status": "failed",
@@ -116,43 +134,60 @@ def test_model(base_url: str, api_key: str, model_id: str) -> Dict[str, Any]:
         "response_time": 0,
         "message": ""
     }
-    
-    start_time = time.time()
-    
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=60)
-        response_time = time.time() - start_time
-        result["response_time"] = round(response_time, 2)
-        result["status_code"] = response.status_code
-        
-        if response.status_code == 200:
-            data = response.json()
-            if "choices" in data and len(data["choices"]) > 0:
-                content = data["choices"][0]["message"]["content"]
-                result["status"] = "success"
-                result["message"] = content
+
+    max_retries = 3
+
+    for attempt in range(max_retries):
+        start_time = time.time()
+
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=60)
+            response_time = time.time() - start_time
+            result["response_time"] = round(response_time, 2)
+            result["status_code"] = response.status_code
+
+            if response.status_code == 200:
+                data = response.json()
+                if "choices" in data and len(data["choices"]) > 0:
+                    content = data["choices"][0]["message"]["content"]
+                    content = " ".join(content.splitlines())
+                    result["status"] = "success"
+                    result["message"] = content
+                else:
+                    result["message"] = f"Unexpected response format: {data}"
             else:
-                result["message"] = f"Unexpected response format: {data}"
-        else:
-            try:
-                error_data = response.json()
-                result["message"] = f"Error: {error_data}"
-            except:
-                result["message"] = f"Error: {response.text}"
-    
-    except requests.exceptions.Timeout:
-        response_time = time.time() - start_time
-        result["response_time"] = round(response_time, 2)
-        result["message"] = "Request timeout (60s)"
-    except requests.exceptions.RequestException as e:
-        response_time = time.time() - start_time
-        result["response_time"] = round(response_time, 2)
-        result["message"] = f"Request error: {str(e)}"
-    except Exception as e:
-        response_time = time.time() - start_time
-        result["response_time"] = round(response_time, 2)
-        result["message"] = f"Unexpected error: {str(e)}"
-    
+                try:
+                    error_data = response.json()
+                    result["message"] = f"Error: {error_data}"
+                except (ValueError, requests.exceptions.JSONDecodeError):
+                    result["message"] = f"Error: {response.text}"
+
+            # 已收到服务器响应，不再重试
+            break
+
+        except requests.exceptions.ConnectionError as e:
+            response_time = time.time() - start_time
+            result["response_time"] = round(response_time, 2)
+            result["message"] = f"Connection error: {str(e)}"
+        except requests.exceptions.Timeout:
+            response_time = time.time() - start_time
+            result["response_time"] = round(response_time, 2)
+            result["message"] = "Request timeout (60s)"
+        except requests.exceptions.RequestException as e:
+            response_time = time.time() - start_time
+            result["response_time"] = round(response_time, 2)
+            result["message"] = f"Request error: {str(e)}"
+        except Exception as e:
+            response_time = time.time() - start_time
+            result["response_time"] = round(response_time, 2)
+            result["message"] = f"Unexpected error: {str(e)}"
+            # 非网络异常，不重试
+            break
+
+        # 网络异常且还有重试次数
+        if attempt < max_retries - 1:
+            time.sleep(1)
+
     return result
 
 
@@ -177,12 +212,19 @@ def save_log(results: List[Dict[str, Any]], log_dir: str = "logs") -> str:
 
 
 def create_table(results: List[Dict[str, Any]], title: str = "LLM 模型测试状态") -> Table:
-    table = Table(title=title, show_header=True, header_style="bold magenta", border_style="bright_blue")
+    table = Table(
+        title=title,
+        show_header=True,
+        header_style="bold magenta",
+        border_style="bright_blue",
+        show_lines=True,
+        box=box.HEAVY_EDGE,
+    )
     
     table.add_column("模型", style="cyan", no_wrap=False, width=35)
-    table.add_column("状态", justify="center", style="green", width=8)
-    table.add_column("时间", justify="right", style="yellow", width=8)
-    table.add_column("回应", style="white", no_wrap=False)
+    table.add_column("状态", justify="center", style="green", width=6)
+    table.add_column("时间", justify="right", style="yellow", width=7)
+    table.add_column("回应", style="white", no_wrap=False, width=60)
     
     for result in results:
         model_id = result.get("model_id", "")
@@ -191,19 +233,29 @@ def create_table(results: List[Dict[str, Any]], title: str = "LLM 模型测试�
         message = result.get("message", "")
         
         if status == "success":
-            status_icon = "[green]✓ 成功[/green]"
+            status_icon = "[green]✓成功[/green]"
         elif status == "failed":
-            status_icon = "[red]✗ 失败[/red]"
+            status_icon = "[red]✗失败[/red]"
         elif status == "testing":
-            status_icon = "[yellow]⟳ 测试中[/yellow]"
+            status_icon = "[yellow]⟳测试[/yellow]"
         else:
-            status_icon = "[dim]- 等待[/dim]"
+            status_icon = "[dim]-等待[/dim]"
         
         time_str = f"{response_time:.2f}s" if response_time > 0 else "-"
         
-        if len(message) > 100:
-            message = message[:97] + "..."
-        
+        message = " ".join(message.splitlines())
+        # 按显示宽度截断（中文字符占2格）
+        display_width = 0
+        truncated = []
+        for ch in message:
+            w = 2 if '\u4e00' <= ch <= '\u9fff' or '\u3000' <= ch <= '\u303f' or '\uff00' <= ch <= '\uffef' else 1
+            if display_width + w > 57:
+                truncated.append("...")
+                break
+            truncated.append(ch)
+            display_width += w
+        message = "".join(truncated)
+
         if status == "failed":
             message = f"[red]{message}[/red]"
         
@@ -219,6 +271,7 @@ def main():
     
     config = load_config()
     providers = config.get("providers", [])
+    test_prompt = config.get("test_prompt", "")
     
     if not providers:
         console.print("[red]Error: No providers found in config.json[/red]")
@@ -260,16 +313,43 @@ def main():
         start_idx = len(all_results) - len(model_ids)
         
         with Live(create_table(all_results), refresh_per_second=4, console=console) as live:
-            for i, model_id in enumerate(model_ids):
-                result_idx = start_idx + i
-                all_results[result_idx]["status"] = "testing"
-                live.update(create_table(all_results))
-                
-                result = test_model(base_url, api_key, model_id)
-                result["provider"] = provider_name
-                all_results[result_idx] = result
-                
-                live.update(create_table(all_results))
+            if PARALLEL_ENABLED:
+                max_workers = max(1, int(MAX_PARALLEL))
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    future_to_index = {}
+                    for i, model_id in enumerate(model_ids):
+                        result_idx = start_idx + i
+                        all_results[result_idx]["status"] = "testing"
+                        live.update(create_table(all_results))
+                        future = executor.submit(test_model, base_url, api_key, model_id, test_prompt)
+                        future_to_index[future] = result_idx
+
+                    for future in as_completed(future_to_index):
+                        result_idx = future_to_index[future]
+                        try:
+                            result = future.result()
+                        except Exception as e:
+                            result = {
+                                "model_id": all_results[result_idx]["model_id"],
+                                "status": "failed",
+                                "status_code": None,
+                                "response_time": 0,
+                                "message": f"Unexpected error: {str(e)}"
+                            }
+                        result["provider"] = provider_name
+                        all_results[result_idx] = result
+                        live.update(create_table(all_results))
+            else:
+                for i, model_id in enumerate(model_ids):
+                    result_idx = start_idx + i
+                    all_results[result_idx]["status"] = "testing"
+                    live.update(create_table(all_results))
+                    
+                    result = test_model(base_url, api_key, model_id, test_prompt)
+                    result["provider"] = provider_name
+                    all_results[result_idx] = result
+                    
+                    live.update(create_table(all_results))
     
     console.print("\n")
     final_table = create_table(all_results, title="📊 最终测试结果")
